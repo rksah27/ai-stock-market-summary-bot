@@ -1,0 +1,234 @@
+{
+  "name": "AI-Powered Stock Market Summary Bot",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "manual-trigger",
+      "name": "Manual Test Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "30 10 * * 1-5"
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "Weekday Schedule (10:30 AM IST)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        240,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// A small, configurable NSE watchlist. These are examples, not recommendations.\nconst symbols = [\n  { symbol: \"RELIANCE.NS\", company: \"Reliance Industries\", sector: \"Energy\" },\n  { symbol: \"TCS.NS\", company: \"TCS\", sector: \"IT\" },\n  { symbol: \"INFY.NS\", company: \"Infosys\", sector: \"IT\" },\n  { symbol: \"HDFCBANK.NS\", company: \"HDFC Bank\", sector: \"Banking\" },\n  { symbol: \"ICICIBANK.NS\", company: \"ICICI Bank\", sector: \"Banking\" },\n  { symbol: \"SBIN.NS\", company: \"State Bank of India\", sector: \"Banking\" },\n  { symbol: \"ITC.NS\", company: \"ITC\", sector: \"Consumer\" },\n  { symbol: \"LT.NS\", company: \"Larsen & Toubro\", sector: \"Industrials\" },\n  { symbol: \"BHARTIARTL.NS\", company: \"Bharti Airtel\", sector: \"Telecom\" },\n  { symbol: \"TATAMOTORS.NS\", company: \"Tata Motors\", sector: \"Auto\" }\n];\n\nreturn symbols.map(stock => ({ json: stock }));"
+      },
+      "id": "build-watchlist",
+      "name": "Build NSE Watchlist",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        500,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://query1.finance.yahoo.com/v8/finance/chart/{{$json.symbol}}?range=5d&interval=1d",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "id": "fetch-yahoo",
+      "name": "Fetch Yahoo Finance Data",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        740,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Convert Yahoo Finance chart responses into daily percentage changes.\nconst rows = [];\nfor (const item of $input.all()) {\n  const chart = item.json?.chart?.result?.[0];\n  if (!chart) continue;\n  const closes = chart.indicators?.quote?.[0]?.close ?? [];\n  const valid = closes.filter(v => typeof v === 'number' && Number.isFinite(v));\n  if (valid.length < 2) continue;\n\n  const latest = valid[valid.length - 1];\n  const previous = valid[valid.length - 2];\n  const pct = ((latest - previous) / previous) * 100;\n  const symbol = chart.meta?.symbol ?? \"UNKNOWN\";\n  const watch = {\n    \"RELIANCE.NS\": [\"Reliance Industries\", \"Energy\"],\n    \"TCS.NS\": [\"TCS\", \"IT\"], \"INFY.NS\": [\"Infosys\", \"IT\"],\n    \"HDFCBANK.NS\": [\"HDFC Bank\", \"Banking\"],\n    \"ICICIBANK.NS\": [\"ICICI Bank\", \"Banking\"],\n    \"SBIN.NS\": [\"State Bank of India\", \"Banking\"],\n    \"ITC.NS\": [\"ITC\", \"Consumer\"], \"LT.NS\": [\"Larsen & Toubro\", \"Industrials\"],\n    \"BHARTIARTL.NS\": [\"Bharti Airtel\", \"Telecom\"],\n    \"TATAMOTORS.NS\": [\"Tata Motors\", \"Auto\"]\n  }[symbol] ?? [symbol, \"Other\"];\n\n  rows.push({\n    symbol,\n    company: watch[0],\n    sector: watch[1],\n    latestClose: latest,\n    previousClose: previous,\n    changePct: Number(pct.toFixed(2))\n  });\n}\n\nif (!rows.length) {\n  throw new Error(\"No valid Yahoo Finance price data received. Check connectivity, symbols, or market data availability.\");\n}\n\nrows.sort((a, b) => b.changePct - a.changePct);\nconst gainers = rows.slice(0, 5);\nconst losers = [...rows].sort((a, b) => a.changePct - b.changePct).slice(0, 5);\n\n// Sector figures are averages of the selected sample stocks, not official sector indices.\nconst grouped = {};\nfor (const row of rows) {\n  grouped[row.sector] ??= [];\n  grouped[row.sector].push(row.changePct);\n}\nconst sectors = Object.entries(grouped).map(([sector, values]) => ({\n  sector,\n  averageChangePct: Number((values.reduce((a, b) => a + b, 0) / values.length).toFixed(2)),\n  sampleSize: values.length\n})).sort((a, b) => b.averageChangePct - a.averageChangePct);\n\nconst fmt = n => `${n >= 0 ? \"+\" : \"\"}${n.toFixed(2)}%`;\nconst lines = [\n  \"INDIAN STOCK WATCHLIST \u2013 DAILY SNAPSHOT\",\n  `Data timestamp: ${new Date().toISOString()}`,\n  \"\",\n  \"TOP GAINERS\",\n  ...gainers.map(x => `\u2022 ${x.company} (${x.symbol}): ${fmt(x.changePct)}`),\n  \"\",\n  \"TOP LOSERS\",\n  ...losers.map(x => `\u2022 ${x.company} (${x.symbol}): ${fmt(x.changePct)}`),\n  \"\",\n  \"SECTOR PROXIES (average change of selected sample stocks)\",\n  ...sectors.map(x => `\u2022 ${x.sector}: ${fmt(x.averageChangePct)} (n=${x.sampleSize})`)\n];\n\nreturn [{\n  json: {\n    rows,\n    gainers,\n    losers,\n    sectors,\n    reportText: lines.join(\"\\n\")\n  }\n}];"
+      },
+      "id": "analyze-data",
+      "name": "Calculate Movers & Sector Proxies",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        980,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer REPLACE_WITH_OPENAI_API_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { model: 'gpt-4o-mini', messages: [{ role: 'system', content: 'You write concise, neutral educational market summaries. Do not give buy/sell recommendations, price targets, or personalized financial advice. Clearly distinguish observed data from interpretation. Mention that sector performance is based on a small sample of stocks, not official sector indices.' }, { role: 'user', content: 'Create a concise Telegram market update from these observed figures. Do not invent facts.\\n\\n' + $json.reportText }], temperature: 0.3, max_tokens: 450 } }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "openai-summary",
+      "name": "Generate AI Market Commentary",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1220,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const response = $input.first().json;\nconst aiText = response.choices?.[0]?.message?.content?.trim();\nif (!aiText) {\n  throw new Error(\"OpenAI response did not contain message content. Check API key, model access, and API response.\");\n}\nconst market = $(\"Calculate Movers & Sector Proxies\").first().json;\nconst message = [\n  \"\ud83d\udcca *Daily Indian Stock Market Summary*\",\n  \"\",\n  market.reportText,\n  \"\",\n  \"*AI Commentary*\",\n  aiText,\n  \"\",\n  \"_Data source: Yahoo Finance. Sector figures are sample-stock averages. Educational information only; not investment advice._\"\n].join(\"\\n\");\nreturn [{ json: { finalMessage: message, reportText: market.reportText } }];"
+      },
+      "id": "format-message",
+      "name": "Format Telegram Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1460,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.telegram.org/botREPLACE_WITH_TELEGRAM_BOT_TOKEN/sendMessage",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { chat_id: 'REPLACE_WITH_TELEGRAM_CHAT_ID', text: $json.finalMessage, parse_mode: 'Markdown', disable_web_page_preview: true } }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "telegram-send",
+      "name": "Send Telegram Market Update",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1700,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Manual Test Trigger": {
+      "main": [
+        [
+          {
+            "node": "Build NSE Watchlist",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Weekday Schedule (10:30 AM IST)": {
+      "main": [
+        [
+          {
+            "node": "Build NSE Watchlist",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build NSE Watchlist": {
+      "main": [
+        [
+          {
+            "node": "Fetch Yahoo Finance Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Yahoo Finance Data": {
+      "main": [
+        [
+          {
+            "node": "Calculate Movers & Sector Proxies",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculate Movers & Sector Proxies": {
+      "main": [
+        [
+          {
+            "node": "Generate AI Market Commentary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate AI Market Commentary": {
+      "main": [
+        [
+          {
+            "node": "Format Telegram Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Telegram Message": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram Market Update",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "versionId": "1"
+}

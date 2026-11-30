@@ -1,0 +1,18 @@
+# Secrets and local environment files
+.env
+.env.*
+!.env.example
+secrets/
+credentials.json
+
+# Local/editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Python cache (if Python utilities are added later)
+__pycache__/
+*.py[cod]
+.venv/
+venv/
